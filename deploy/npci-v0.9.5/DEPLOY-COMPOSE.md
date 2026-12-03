@@ -54,6 +54,8 @@ Overrides, all optional, exported before `up` or put in `.env`:
 | `HUB_OCPI_BECKN_URL` | from the secret, else `https://dev.roaming.evlinq.in/beckn` |
 | `CDS_PUBLISH_BASE_URL` | from the secret, else `http://uat-cds.ubc.nbsl.org.in` |
 | `ONIX_SUBSCRIBER_ID`, `ONIX_KEY_ID`, `ONIX_*_PUBLIC_KEY` | from the secret, else the dev record |
+| `OTEL_ENVIRONMENT` | from the secret, else `development` (the otelsetup `environment` label) |
+| `OTEL_CLIENT_ID`, `OTEL_CLIENT_SECRET`, `OTEL_NETWORK_ENDPOINT`, `OTEL_TOKEN_URL`, `OTEL_AUDIENCE` | from the secret only; see [NPCI telemetry](#npci-telemetry-otel) |
 
 Prefer the secret for anything environment-specific: an export is lost on the next re-render in
 a fresh shell, the secret is not.
@@ -63,10 +65,10 @@ a fresh shell, the secret is not.
 Update the secret in Secrets Manager, then:
 
 ```bash
-docker compose up -d --force-recreate onix-config-init onix-bpp-plugin
+docker compose -p beckn-onix up -d --force-recreate onix-config-init otel-collector-bpp onix-bpp-plugin
 ```
 
-That re-runs the init (fresh render from the secret) and restarts ONIX on the new file.
+That re-runs the init (fresh render from the secret) and restarts ONIX and the collector on the new files.
 `docker compose restart onix-bpp-plugin` alone is **not** enough: it does not re-run the init, so
 ONIX would boot on the old file.
 
@@ -134,6 +136,35 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:800
 That error is the correct answer to an empty body. It means the route exists and the request
 reached the processor.
 
+## NPCI telemetry (OTEL)
+
+NPCI's central collector receives each participant's Beckn telemetry (request counts, root API
+traces, audit logs). `onix-config-init` renders the collector config into `.rendered/otel/`, which
+`otel-collector-bpp` mounts read-only:
+
+| secret has | collector config | sends to |
+|---|---|---|
+| no `OTEL_CLIENT_ID`/`OTEL_CLIENT_SECRET` (default: dev, SIT) | `otel-config.yml`, unchanged | `otel-collector-network:4318` (as before) |
+| both, plus `OTEL_NETWORK_ENDPOINT` and `OTEL_TOKEN_URL` | `config/otel/otel-config.npci.yml.tmpl` | NPCI, OAuth2 client-credentials token (`oauth2client`, audience `OTEL_AUDIENCE`, default `otel-collector-network`), gzip |
+
+Only one credential, or credentials without both URLs, makes the render fail on purpose: there is
+no default NPCI URL, so one environment can never report into another environment's collector.
+The client id and secret are written to `.rendered/otel/client_id` and `client_secret` (owned by
+the collector's uid 10001, mode 600), never into the config or the logs.
+
+Prod values (`prod/beckn-onix`): `OTEL_ENVIRONMENT=production`,
+`OTEL_NETWORK_ENDPOINT=https://obs.prod.ubc.nbsl.org.in`,
+`OTEL_TOKEN_URL=https://obs-auth.prod.ubc.nbsl.org.in/oauth2/token`, plus the NPCI-issued
+`OTEL_CLIENT_ID`/`OTEL_CLIENT_SECRET` for `prod-statiq.evlinq.in`. After adding them, re-render as in
+section 3 and check:
+
+```bash
+docker compose -p beckn-onix logs onix-config-init | tail -1      # ... otel=npci -> https://obs.prod.ubc.nbsl.org.in env=production
+docker compose -p beckn-onix logs otel-collector-bpp | grep -iE "error|Exporting failed" | tail   # empty once NPCI accepts the token
+```
+
+A wrong or revoked credential only makes the collector retry exports; ONIX keeps serving.
+
 ## 5. Point Hub-OCPI at it
 
 | Hub-OCPI setting | value |
@@ -148,7 +179,7 @@ participants call back on. `localhost` will not work there.
 
 ```bash
 docker compose logs -f onix-bpp-plugin                                    # follow the logs
-docker compose up -d --force-recreate onix-config-init onix-bpp-plugin    # re-render from the secret + restart ONIX
+docker compose -p beckn-onix up -d --force-recreate onix-config-init otel-collector-bpp onix-bpp-plugin   # re-render from the secret + restart ONIX and collector
 docker compose restart onix-bpp-plugin                                    # restart ONIX on the current file (no re-render)
 docker compose down                                                       # stop everything, keep images
 docker compose down -v                                                    # also wipe the Redis data
