@@ -28,7 +28,7 @@ plugins:
     config:
       serviceName: "onix-ev-charging-bpp"
       serviceVersion: "1.0.0"
-      environment: "development"
+      environment: "__OTEL_ENVIRONMENT__"
       domain: "ev_charging"
       otlpEndpoint: "otel-collector-bpp:4317"
       enableMetrics: "true"

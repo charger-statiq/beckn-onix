@@ -3,9 +3,9 @@
 # with our rendered config mounted instead of theirs.
 #
 # onix-config-init renders that config on every `up`: it reads the <env>/beckn-onix secret
-# (private keys + the per-environment identity and URLs) and runs render-config.sh, so a
+# (private keys + the per-environment identity, URLs and OTEL settings) and runs render-config.sh, so a
 # changed secret needs only
-#   docker compose up -d --force-recreate onix-config-init onix-bpp-plugin
+#   docker compose -p beckn-onix up -d --force-recreate onix-config-init otel-collector-bpp onix-bpp-plugin
 # The host needs AWS access to the secret: an instance role, or keys in a .env file here.
 
 services:
@@ -34,6 +34,11 @@ services:
       - ONIX_KEY_ID=${ONIX_KEY_ID:-}
       - ONIX_SIGNING_PUBLIC_KEY=${ONIX_SIGNING_PUBLIC_KEY:-}
       - ONIX_ENCR_PUBLIC_KEY=${ONIX_ENCR_PUBLIC_KEY:-}
+      # OTEL: label + NPCI collector URLs. OTEL_CLIENT_ID/OTEL_CLIENT_SECRET come only from the secret.
+      - OTEL_ENVIRONMENT=${OTEL_ENVIRONMENT:-}
+      - OTEL_NETWORK_ENDPOINT=${OTEL_NETWORK_ENDPOINT:-}
+      - OTEL_TOKEN_URL=${OTEL_TOKEN_URL:-}
+      - OTEL_AUDIENCE=${OTEL_AUDIENCE:-}
     restart: "no"
 
   redis-onix-bpp:
@@ -80,7 +85,12 @@ services:
     # Pinned: `latest` can change the OTTL syntax otel-config.yml relies on.
     image: otel/opentelemetry-collector-contrib:0.161.0
     container_name: otel-collector-bpp
-    command: ["--config=/etc/otelcol/config.yaml"]
+    # Config rendered by onix-config-init: otel-config.yml as-is, or the NPCI network config
+    # (config/otel/otel-config.npci.yml.tmpl) when the secret has OTEL_CLIENT_ID/OTEL_CLIENT_SECRET.
+    command: ["--config=/etc/otelcol-rendered/config.yaml"]
     volumes:
-      - ./otel-config.yml:/etc/otelcol/config.yaml:ro
+      - ./.rendered/otel:/etc/otelcol-rendered:ro
     restart: unless-stopped
+    depends_on:
+      onix-config-init:
+        condition: service_completed_successfully
